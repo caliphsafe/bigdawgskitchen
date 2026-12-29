@@ -26,7 +26,9 @@ function doPost(e){
  try{
   const raw=e&&e.postData&&e.postData.contents;
   if(typeof raw!=='string'||raw.length>850000)return json({ok:false,error:'Invalid request.'});
-  const q=JSON.parse(raw),secret=prop_().getProperty('BRIDGE_SECRET');
+  const q=JSON.parse(raw);
+  if(q&&q.relay==='cashapp-v1')return json({ok:true,result:receiptRelay_(q)});
+  const secret=prop_().getProperty('BRIDGE_SECRET');
   if(!secret||!(/^[a-f0-9]{64}$/i.test(secret))||!same_(String(q.secret||''),secret))return json({ok:false,error:'Kitchen connection is not configured.'});
   const handlers={getMenu,getOrder,createOrder,adminLogin,adminData,publishWeek,adminAction,adminConfigureReceipt,adminScan};
   if(!Object.prototype.hasOwnProperty.call(handlers,q.method)||!Array.isArray(q.args))return json({ok:false,error:'Unknown request.'});
@@ -152,7 +154,7 @@ function adminData(key,weekId){
  const rs=w?rows_(orders_(w)):[];
  return {weeks:all.slice().reverse().map(r=>({id:r[W.id],date:weekDate_(r[W.date]),dish:clean_(r[W.dish]),state:r[W.state]})),week,
  sheetUrl:w?db_().getUrl()+'#gid='+orders_(w).getSheetId():db_().getUrl(),orders:rs.map(r=>({code:r[O.id],created:time_(r[O.created]),expires:time_(r[O.expires]),status:status_(r),name:clean_(r[O.name]),email:clean_(r[O.email]),phone:clean_(r[O.phone]),fulfillment:r[O.fulfill],address:[clean_(r[O.street]),clean_(r[O.city]),clean_(r[O.state]),clean_(r[O.zip])].filter(Boolean).join(', '),qty:Number(r[O.qty]),choices:parsed_(r[O.choices]),total:Math.round(Number(r[O.total])*100),paid:r[O.paid]===true,paidAt:r[O.paidAt]?time_(r[O.paidAt]):null,reference:clean_(r[O.ref]),source:clean_(r[O.source]),notes:clean_(r[O.notes])})),
- pickupAddress:w?clean_(w[W.pickup]):'',receiptEnabled:prop_().getProperty('RECEIPT_ENABLED')==='yes',receiptSender:prop_().getProperty('RECEIPT_SENDER')||'',lastScan:prop_().getProperty('LAST_SCAN')||'',receiptSubject:prop_().getProperty('RECEIPT_SUBJECT')||''};
+ pickupAddress:w?clean_(w[W.pickup]):'',receiptEnabled:prop_().getProperty('RECEIPT_ENABLED')==='yes',receiptSender:prop_().getProperty('RECEIPT_SENDER')||'',lastScan:prop_().getProperty('LAST_SCAN')||'',receiptSubject:prop_().getProperty('RECEIPT_SUBJECT')||'',receiptInbox:prop_().getProperty('RECEIPT_RELAY_INBOX')||CFG.owner,receiptRelay:Boolean(prop_().getProperty('RECEIPT_RELAY_INBOX')),lastRelayCheck:prop_().getProperty('LAST_RELAY_CHECK')||''};
 }
 function publishWeek(key,input){
  admin_(key);return lock_(()=>{
@@ -259,35 +261,66 @@ function parseReceipt_(subject,body,template){
  if(codes.length!==1)return null;
  return {code:codes[0],cents:Math.round(Number(m[1])*100)};
 }
+// Configure this only in the kitchen editor. The relay key is separate from BRIDGE_SECRET.
+function prepareReceiptRelay_(){
+ owner_();const p=prop_(),inbox=String(p.getProperty('RECEIPT_RELAY_INBOX')||'').trim().toLowerCase();
+ if(!/^[a-z0-9._%+-]+@gmail\.com$/.test(inbox)||inbox===CFG.owner)throw Error('Set RECEIPT_RELAY_INBOX to the authorized separate Gmail address.');
+ p.setProperty('RECEIPT_RELAY_INBOX',inbox);
+ let key=p.getProperty('RECEIPT_RELAY_SECRET');
+ if(!/^[a-f0-9]{64}$/.test(key||'')){key=Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');p.setProperty('RECEIPT_RELAY_SECRET',key);}
+ console.log('Receipt relay connection key (keep private): '+key);
+}
+function relaySignature_(payload,secret){return Utilities.computeHmacSha256Signature(payload,secret,Utilities.Charset.UTF_8).map(n=>('0'+(n&255).toString(16)).slice(-2)).join('');}
+function receiptRelay_(request){
+ owner_();const p=prop_(),secret=p.getProperty('RECEIPT_RELAY_SECRET'),inbox=p.getProperty('RECEIPT_RELAY_INBOX');
+ if(!inbox||!secret||!(/^[a-f0-9]{64}$/.test(secret))||typeof request.payload!=='string'||request.payload.length>8000||typeof request.signature!=='string'||!(/^[a-f0-9]{64}$/.test(request.signature))||!same_(relaySignature_(request.payload,secret),request.signature))throw Error('Receipt relay is not authorized.');
+ const q=JSON.parse(request.payload),now=Date.now();
+ if(!q||q.inbox!==inbox||!Number.isSafeInteger(q.issued)||Math.abs(now-q.issued)>300000)throw Error('Receipt relay is not authorized.');
+ const enabled=p.getProperty('RECEIPT_ENABLED')==='yes',sender=p.getProperty('RECEIPT_SENDER'),template=p.getProperty('RECEIPT_SUBJECT');
+ if(q.action==='config'){
+  p.setProperty('LAST_RELAY_CHECK',new Date(now).toISOString());
+  return {enabled,sender:enabled?sender:'',template:enabled?template:''};
+ }
+ if(q.action!=='receipt'||!enabled||q.sender!==sender||typeof q.subject!=='string'||q.subject.length>300||typeof q.id!=='string'||!(/^[a-zA-Z0-9_-]{1,100}$/.test(q.id))||typeof q.code!=='string'||!(/^BDK-[A-F0-9]{12}$/.test(q.code))||!Number.isSafeInteger(q.cents)||q.cents<=0||!Number.isSafeInteger(q.received)||q.received>now+60000||q.received<now-3*86400000)throw Error('Receipt relay notice requires review.');
+ const subject=q.subject.trim().match(receiptRegex_(template));
+ if(!subject||Math.round(Number(subject[1])*100)!==q.cents)throw Error('Receipt relay amount or subject does not match.');
+ // The authorized watcher validates the original message authentication before signing this event.
+ const id='relay:'+hash_(inbox).slice(0,12)+':'+q.id;
+ return {outcome:recordReceipt_(id,q.received,{code:q.code,cents:q.cents},q.subject,'Cash App email relay')};
+}
+// Both receipt paths use this same locked, idempotent capacity and exact-payment check.
+function recordReceipt_(id,received,receipt,subject,source){
+ return lock_(()=>{
+  const log=db_().getSheetByName('Receipts');if(rows_(log).some(r=>r[0]===id))return 'seen';
+  let outcome='No matching order';
+  for(const w of weekRows_().slice().reverse()){
+   const s=orders_(w),rs=rows_(s),i=rs.findIndex(r=>r[O.id]===receipt.code);if(i<0)continue;
+   const r=rs[i];outcome='Needs review';
+   if(r[O.status]==='Confirmed'){outcome='Already confirmed';break;}
+   if(['Pending','Review'].includes(r[O.status])&&receipt.cents===Math.round(Number(r[O.total])*100)&&received>=time_(r[O.created])&&received<=Math.min(time_(r[O.expires]),time_(w[W.closes]))&&metrics_(rs,Date.now(),r[O.id]).available>=Number(r[O.qty])){
+    confirmRow_(w,s,rs,i,'gmail:'+id,source,received);outcome='Confirmed';
+   }else if(['Pending','Review'].includes(r[O.status])){
+    r[O.status]='Review';r[O.notes]='Cash App notice requires review: amount, timing or capacity mismatch.';writeOrder_(s,i,r);
+   }
+   break;
+  }
+  log.appendRow([id,new Date(received),receipt.code,receipt.cents/100,outcome,safe_(String(subject).slice(0,300))]);return outcome;
+ });
+}
 function adminScan(key){admin_(key);return paymentWorker_();}
 function paymentWorker_(){
  owner_();let matched=0,review=0,scanned=0;
  const p=prop_();
- if(p.getProperty('RECEIPT_ENABLED')==='yes'){
+ // A configured external inbox is scanned only by its separately authorized watcher.
+ if(p.getProperty('RECEIPT_ENABLED')==='yes'&&!p.getProperty('RECEIPT_RELAY_INBOX')){
   const sender=p.getProperty('RECEIPT_SENDER'),template=p.getProperty('RECEIPT_SUBJECT');
-  // Receipts need to arrive directly in the business inbox. Forwarded or ambiguous notices require chef review.
   const prior=new Set(rows_(db_().getSheetByName('Receipts')).map(r=>r[0]));
   const threads=GmailApp.search('from:'+sender+' newer_than:2d -in:spam -in:trash',0,100);
   const messages=threads.flatMap(t=>t.getMessages()).filter(m=>!prior.has(m.getId())).sort((a,b)=>a.getDate().getTime()-b.getDate().getTime());
   for(const msg of messages){
    if(receiptFrom_(msg.getFrom())!==sender||!authHeader_(msg.getRawContent(),sender))continue;
    const receipt=parseReceipt_(msg.getSubject(),msg.getPlainBody(),template);if(!receipt)continue;
-   const result=lock_(()=>{
-    const log=db_().getSheetByName('Receipts'),id=msg.getId();if(rows_(log).some(r=>r[0]===id))return 'seen';
-    let outcome='No matching order';
-    for(const w of weekRows_().slice().reverse()){
-     const s=orders_(w),rs=rows_(s),i=rs.findIndex(r=>r[O.id]===receipt.code);if(i<0)continue;
-     const r=rs[i],received=msg.getDate().getTime();outcome='Needs review';
-     if(r[O.status]==='Confirmed'){outcome='Already confirmed';break;}
-     if(['Pending','Review'].includes(r[O.status])&&receipt.cents===Math.round(Number(r[O.total])*100)&&received>=time_(r[O.created])&&received<=Math.min(time_(r[O.expires]),time_(w[W.closes]))&&metrics_(rs,Date.now(),r[O.id]).available>=Number(r[O.qty])){
-      confirmRow_(w,s,rs,i,'gmail:'+id,'Cash App email',received);outcome='Confirmed';
-     }else if(['Pending','Review'].includes(r[O.status])){
-      r[O.status]='Review';r[O.notes]='Cash App notice requires review: amount, timing or capacity mismatch.';writeOrder_(s,i,r);
-     }
-     break;
-    }
-    log.appendRow([id,msg.getDate(),receipt.code,receipt.cents/100,outcome,safe_(msg.getSubject().slice(0,300))]);return outcome;
-   });
+   const result=recordReceipt_(msg.getId(),msg.getDate().getTime(),receipt,msg.getSubject(),'Cash App email');
    if(result!=='seen'){scanned++;if(result==='Confirmed')matched++;else if(result!=='Already confirmed')review++;}
   }
  }

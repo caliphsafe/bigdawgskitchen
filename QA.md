@@ -8,3 +8,6 @@
 
 - [x] Vercel build and bridge tests: production template rendering, method allowlist, same-origin JSON requests, missing configuration fail-closed, server-only secret.
 - [ ] Import GitHub repo into Vercel, set private bridge environment variables, and verify live Google integration.
+
+- [x] Separate receipt inbox integration: simulated signed relay, wrong key/inbox/tampering rejection, authenticated messages only, correct amount, duplicate handling, disabled matching, confirmation-email retry.
+- [ ] Authorize and test the standalone watcher using the actual receipt inbox and a genuine Cash App received-payment notification.
