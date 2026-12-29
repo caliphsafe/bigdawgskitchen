@@ -1,0 +1,13 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(__dirname,'..');
+let html=fs.readFileSync(path.join(root,'Index.html'),'utf8');
+const replace=(before,after)=>{if(!html.includes(before))throw Error('Missing build anchor: '+before.slice(0,80));html=html.replace(before,after);};
+replace('<body data-route="<?= route ?>" data-week="<?= week ?>" data-base="<?= baseUrl ?>" data-order="<?= order ?>" data-key="<?= key ?>">','<body data-route="customer" data-week="" data-base="" data-order="" data-key="">');
+replace("const root=document.querySelector('#app'), config=document.body.dataset, DEMO=false;","const root=document.querySelector('#app'), config=document.body.dataset, DEMO=false;\nconst query=new URLSearchParams(location.search),privateQuery=new URLSearchParams(location.hash.slice(1));\nObject.assign(config,{route:query.get('admin')==='1'||location.pathname.replace(/\\/$/,'')==='/admin'?'admin':'customer',base:location.origin+'/',week:privateQuery.get('week')||query.get('week')||'',order:privateQuery.get('order')||query.get('order')||'',key:privateQuery.get('key')||query.get('key')||''});");
+replace("function rpc(name,...args){if(DEMO)return demoRpc(name,...args);return new Promise((res,rej)=>google.script.run.withSuccessHandler(res).withFailureHandler(e=>rej(Error(e.message||'Something went wrong. Try again.')))[name](...args));}","async function rpc(name,...args){const response=await fetch('/api/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method:name,args}),cache:'no-store'});let data;try{data=await response.json();}catch{throw Error('The kitchen service is unavailable. Please try again.');}if(!response.ok||!data.ok)throw Error(data.error||'Something went wrong. Try again.');return data.result;}");
+replace("url('?week='+encodeURIComponent(p.week)+'&order='+encodeURIComponent(p.code)+'&key='+encodeURIComponent(secret))","url('#week='+encodeURIComponent(p.week)+'&order='+encodeURIComponent(p.code)+'&key='+encodeURIComponent(secret))");
+if(html.includes('<?=')||html.includes('google.script.run'))throw Error('Apps Script template leaked into static build.');
+fs.mkdirSync(path.join(root,'public'),{recursive:true});
+fs.writeFileSync(path.join(root,'public/index.html'),html);
+console.log('Built production customer and admin website: public/index.html');

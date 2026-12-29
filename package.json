@@ -1,0 +1,10 @@
+{
+  "name": "big-dawgs-kitchen",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "test": "node tests/server.test.cjs && node tests/bridge.test.cjs"
+  }
+}
