@@ -8,7 +8,7 @@ class Sheet {
  getMaxRows(){return 100;}getMaxColumns(){return 26;}setFrozenRows(){}setRowHeight(){}setColumnWidths(){}setColumnWidth(){}hideColumns(){}insertColumnsAfter(){}
 }
 const book={getSheetByName:n=>sheets[n],getUrl:()=>'https://docs.google.com/spreadsheets/d/example/edit',insertSheet:n=>sheets[n]=new Sheet(n)};
-const ctx=vm.createContext({console,Date,Math,JSON,Set,Number,String,Array,Object,RegExp,Error,Utilities:{getUuid:()=>crypto.randomUUID(),computeDigest:(_,s)=>Array.from(crypto.createHash('sha256').update(s).digest()),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF_8'},formatDate:(d)=>d.toISOString().slice(0,10)},PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v),setProperties:o=>Object.entries(o).forEach(([k,v])=>props.set(k,v))})},SpreadsheetApp:{openById:()=>book,flush(){}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Session:{getEffectiveUser:()=>({getEmail:()=>'bigdawkskitchen@gmail.com'})},MailApp:{sendEmail:m=>mail.push(m)},GmailApp:{search:()=>[{getMessages:()=>messages}]},ScriptApp:{getService:()=>({getUrl:()=>'https://script.google.com/example/exec'})}});
+const ctx=vm.createContext({console,Date,Math,JSON,Set,Number,String,Array,Object,RegExp,Error,Utilities:{getUuid:()=>crypto.randomUUID(),computeDigest:(_,s)=>Array.from(crypto.createHash('sha256').update(s).digest()),DigestAlgorithm:{SHA_256:'SHA_256'},Charset:{UTF_8:'UTF_8'},formatDate:(d)=>d.toISOString().slice(0,10)},PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v),deleteProperty:k=>props.delete(k),setProperties:o=>Object.entries(o).forEach(([k,v])=>props.set(k,v))})},SpreadsheetApp:{openById:()=>book,flush(){}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Session:{getEffectiveUser:()=>({getEmail:()=>'bigdawkskitchen@gmail.com'})},MailApp:{sendEmail:m=>mail.push(m)},GmailApp:{search:()=>[{getMessages:()=>messages}]},ScriptApp:{getService:()=>({getUrl:()=>'https://script.google.com/example/exec'})}});
 vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8'),ctx);
 function run(expr){return vm.runInContext(expr,ctx);}
 sheets.Weeks=new Sheet('Weeks',run('WEEK'));sheets.Receipts=new Sheet('Receipts',run('RECEIPT'));
@@ -44,4 +44,10 @@ assert.equal(ctx.getOrder(w,extra.code,'5'.padStart(64,'0')).confirmed,false);as
 assert.throws(()=>create(6),/Only 0 plates/);
 ctx.adminAction(key,w,last.code,'refund',{note:'Refund receipt'});assert.equal(get().available,27);
 ctx.adminAction(key,w,'','close',{});assert.equal(get().open,false);assert.throws(()=>create(6),/Preorders have closed/);
+// Existing code remains valid until an editor-only password change.
+assert.equal(ctx.adminLogin(key),true);
+props.set('NEW_CHEF_PASSWORD','too-short');assert.throws(()=>ctx.setAdminPassword_(),/16 to 128/);assert.equal(ctx.adminLogin(key),true);
+const pass='random test words for mock only';props.set('NEW_CHEF_PASSWORD',pass);
+ctx.setAdminPassword_();assert.equal(props.has('NEW_CHEF_PASSWORD'),false);assert.match(props.get('ADMIN_HASH'),/^v2:[a-f0-9]{64}:[a-f0-9]{64}$/);assert.ok(!props.get('ADMIN_HASH').includes(pass));
+assert.equal(ctx.adminLogin(pass),true);assert.ok(ctx.adminData(pass,w));assert.throws(()=>ctx.adminLogin(key),/Invalid chef password/);assert.throws(()=>ctx.adminLogin(pass+'!'),/Invalid chef password/);
 console.log('PASS: 30 paid slots; unpaid capacity; pricing; city checks; per-plate choices; idempotency; pickup privacy; admin auth; exact amount; authenticated receipt; duplicate receipt; ambiguous receipt; over-capacity; refund; close.');

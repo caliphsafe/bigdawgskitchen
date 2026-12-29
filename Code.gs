@@ -56,6 +56,17 @@ function resetAdminKey_(){
   owner_(); const key=Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');
   prop_().setProperty('ADMIN_HASH',hash_(key)); console.log('New chef access code: '+key);
 }
+// Editor-only password change. Never expose this helper through the web app.
+// Add NEW_CHEF_PASSWORD in Script Properties, run a temporary editor wrapper, then remove the wrapper.
+function setAdminPassword_(){
+  owner_();
+  const p=prop_(), password=p.getProperty('NEW_CHEF_PASSWORD');
+  if(typeof password!=='string'||password.length<16||password.length>128||password.trim()!==password)throw Error('Choose a private passphrase of 16 to 128 characters, without leading or trailing spaces.');
+  const salt=Utilities.getUuid().replace(/-/g,'')+Utilities.getUuid().replace(/-/g,'');
+  p.setProperty('ADMIN_HASH','v2:'+salt+':'+hash_(salt+':'+password));
+  p.deleteProperty('NEW_CHEF_PASSWORD');
+  console.log('Chef password updated. The previous access code is now invalid.');
+}
 function db_(){const id=prop_().getProperty('BOOK_ID'); if(!id)throw Error('Kitchen setup is not complete.'); return SpreadsheetApp.openById(id);}
 function style_(sheet,headers){
   if(sheet.getMaxColumns()<headers.length) sheet.insertColumnsAfter(sheet.getMaxColumns(),headers.length-sheet.getMaxColumns());
@@ -70,7 +81,13 @@ function style_(sheet,headers){
 }
 function hash_(s){return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,String(s),Utilities.Charset.UTF_8).map(n=>('0'+(n&255).toString(16)).slice(-2)).join('');}
 function same_(a,b){a=String(a||'');b=String(b||'');if(a.length!==b.length)return false;let x=0;for(let i=0;i<a.length;i++)x|=a.charCodeAt(i)^b.charCodeAt(i);return x===0;}
-function admin_(key){if(typeof key!=='string'||key.length!==64||!same_(hash_(key),prop_().getProperty('ADMIN_HASH')))throw Error('Invalid chef access code.');}
+function admin_(key){
+  const stored=prop_().getProperty('ADMIN_HASH')||'';
+  if(typeof key!=='string'||key.length<16||key.length>128)throw Error('Invalid chef password.');
+  const match=stored.match(/^v2:([a-f0-9]{64}):([a-f0-9]{64})$/i);
+  const valid=match?same_(hash_(match[1]+':'+key),match[2]):key.length===64&&same_(hash_(key),stored);
+  if(!valid)throw Error('Invalid chef password.');
+}
 function lock_(fn){const l=LockService.getScriptLock();l.waitLock(20000);try{return fn();}finally{try{SpreadsheetApp.flush();}finally{l.releaseLock();}}}
 function rows_(s){return s.getLastRow()<2?[]:s.getRange(2,1,s.getLastRow()-1,s.getLastColumn()).getValues();}
 function weekRows_(){return rows_(db_().getSheetByName('Weeks'));}

@@ -22,6 +22,16 @@ Prices are per plate: $18 pickup in Fall River, MA; $20 delivery in Fall River o
 
 Do not publish the sample preview order or address. The actual deployment starts with no active menu.
 
+## Choose a memorable chef password
+
+The default 64-character access code remains valid until you set a new password. Use four or more unrelated, randomly chosen words (16–128 characters; case sensitive; no leading/trailing spaces). Do not reuse a password or use the business name, public details, or an obvious phrase.
+
+1. In the kitchen account's Apps Script editor, update `Code.gs` to the current repository version (and `Index.html` for the login wording). Save.
+2. In **Project Settings > Script properties**, add `NEW_CHEF_PASSWORD` with your chosen password as its value. Save. This is temporary; do not change `BRIDGE_SECRET` or manually edit `ADMIN_HASH`.
+3. At the very bottom of `Code.gs`, outside all functions, add `function changeChefPassword() { setAdminPassword_(); }`. Save. Select `changeChefPassword` in the editor and click Run. The helper stores a salted hash, deletes the temporary plaintext property, and invalidates the old code. The password is not printed in the log.
+4. Remove the entire temporary `changeChefPassword` wrapper, leaving the private `setAdminPassword_` function in the source. Save. If there is already a deployment, choose **Deploy > Manage deployments > Edit > New version > Deploy**. The `/exec` URL and Vercel bridge secret remain unchanged. If not yet deployed, continue the initial deployment steps.
+5. Sign into `/admin` with the new password. If you lose it, repeat these steps with a new password. Do not share the project or publish the temporary wrapper. If the helper fails, remove or correct the temporary property before leaving the editor.
+
 ## Connect the GitHub website to Google Apps Script
 
 This is optional if using the Google-hosted website. For the GitHub/Vercel website:
